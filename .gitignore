@@ -1,0 +1,19 @@
+# Ignored folders
+voice/
+__pycache__/
+node_modules/
+.env
+
+# Ignored files
+*.wav
+*.mp3
+*.pt
+~$*
+
+# Large models and media converters
+functions/base.en.pt
+videoConverter/input_videos/
+videoConverter/output_sd/
+*.mp4
+*.mjpeg
+*.avi

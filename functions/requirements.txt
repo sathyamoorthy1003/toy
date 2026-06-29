@@ -1,0 +1,7 @@
+firebase-functions
+firebase-admin
+flask
+edge-tts
+soundfile
+numpy
+openai-whisper
