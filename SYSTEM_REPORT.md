@@ -55,8 +55,10 @@ Ensure the card is formatted as FAT32:
 * **Fallback Chain**: NVIDIA NIM (Llama-3.3/Nemotron) -> OpenRouter (Gemma-4/Llama-3.3/Qwen) -> Hugging Face Serverless (Qwen-2.5/Llama-3.2).
 
 ## 6. Backend Server Architecture & Endpoints
-* **POST /ask**: Transcribes incoming mono WAV using Whisper base.en, sends it to OpenRouter, returns JSON `{user_text, ai_reply}`.
+* **POST /ask**: Transcribes incoming mono WAV using Whisper, detects video/song requests, reasons using Nvidia NIM/OpenRouter, and returns JSON `{user_text, ai_reply, audio_url, video_url}`. If video is requested, initiates on-the-fly conversion.
 * **POST /speak**: Synthesizes text via Edge-TTS (GuyNeural, +40% rate), converts to 16kHz Mono WAV via FFmpeg with 3x volume boost, returns raw WAV stream.
+* **GET /download_video**: Serves custom converted 320x240 MJPEG video frames (25 FPS, prepended with 1-byte FPS header, max 30 seconds).
+* **GET /download_audio**: Serves custom extracted 22050Hz mono WAV audio track (max 30 seconds).
 
 ## 7. Video Converter Pipeline
 * **Audio**: `ffmpeg -y -i input -vn -ac 1 -ar 22050 -acodec pcm_s16le output.wav`

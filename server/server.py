@@ -12,9 +12,11 @@ import traceback
 import numpy as np
 import soundfile as sf
 import whisper
-from flask import Flask, request, jsonify, Response
+from flask import Flask, request, jsonify, Response, send_file
 import edge_tts
 import re
+import hashlib
+import struct
 
 # Fix console encoding
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -209,8 +211,58 @@ def search_ddg_archive_org_mp3(query):
         print(f"[DDG-Archive] Error: {e}")
     return None, None
 
-def get_youtube_audio_url(query):
-    # Strategy 1: SoundCloud Search via yt-dlp (Fast and usually unblocked)
+def get_youtube_audio_url(query, force_youtube=False):
+    # Strategy 1: YouTube direct search (if forced)
+    if force_youtube:
+        try:
+            import yt_dlp
+            ydl_opts = {
+                'format': 'bestaudio[protocol^=http]/best[protocol^=http]/bestaudio',
+                'noplaylist': True,
+                'quiet': True,
+                'default_search': 'ytsearch',
+                'extract_flat': False,
+                'nocheckcertificate': True,
+                'source_address': '0.0.0.0',
+                'http_headers': {
+                    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+                    'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+                    'Accept-Language': 'en-US,en;q=0.5',
+                }
+            }
+            print(f"[YT-DL] YouTube keyword detected. Searching YouTube directly for: '{query}'")
+            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                info = ydl.extract_info(query, download=False)
+                if 'entries' in info:
+                    entry = info['entries'][0]
+                else:
+                    entry = info
+                
+                best_url = None
+                formats = entry.get('formats', [])
+                for f in formats:
+                    url = f.get('url', '')
+                    protocol = f.get('protocol', '')
+                    ext = f.get('ext', '')
+                    if '.m3u8' in url or 'm3u8' in protocol or 'm3u8' in ext:
+                        continue
+                    if f.get('acodec') != 'none' and f.get('vcodec') == 'none':
+                        best_url = url
+                        if ext in ['m4a', 'mp3', 'aac']:
+                            break
+                
+                if not best_url and 'url' in entry:
+                    url = entry['url']
+                    if '.m3u8' not in url:
+                        best_url = url
+                        
+                if best_url:
+                    return best_url, entry.get('title', 'Song')
+        except Exception as e:
+            print(f"[YT-DL] YouTube direct search failed: {e}")
+        return None, None
+
+    # Normal selective chain: SoundCloud -> Archive.org -> DuckDuckGo (skipping YouTube to avoid timeouts)
     try:
         import yt_dlp
         ydl_opts = {
@@ -264,55 +316,80 @@ def get_youtube_audio_url(query):
     if url:
         return url, title
 
-    # Strategy 4: YouTube Search via yt-dlp (Slow fallback due to cloud IP blocking)
-    try:
-        import yt_dlp
-        ydl_opts = {
-            'format': 'bestaudio[protocol^=http]/best[protocol^=http]/bestaudio',
-            'noplaylist': True,
-            'quiet': True,
-            'default_search': 'ytsearch',
-            'extract_flat': False,
-            'nocheckcertificate': True,
-            'source_address': '0.0.0.0',
-            'http_headers': {
-                'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-                'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-                'Accept-Language': 'en-US,en;q=0.5',
-            }
-        }
-        print(f"[YT-DL] Strategy 4: Trying YouTube search for: '{query}'")
-        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-            info = ydl.extract_info(query, download=False)
-            if 'entries' in info:
-                entry = info['entries'][0]
-            else:
-                entry = info
-            
-            best_url = None
-            formats = entry.get('formats', [])
-            for f in formats:
-                url = f.get('url', '')
-                protocol = f.get('protocol', '')
-                ext = f.get('ext', '')
-                if '.m3u8' in url or 'm3u8' in protocol or 'm3u8' in ext:
-                    continue
-                if f.get('acodec') != 'none' and f.get('vcodec') == 'none':
-                    best_url = url
-                    if ext in ['m4a', 'mp3', 'aac']:
-                        break
-            
-            if not best_url and 'url' in entry:
-                url = entry['url']
-                if '.m3u8' not in url:
-                    best_url = url
-                    
-            if best_url:
-                return best_url, entry.get('title', 'Song')
-    except Exception as e:
-        print(f"[YT-DL] YouTube search failed: {e}")
-
     return None, None
+
+def convert_youtube_video_on_the_fly(query):
+    query_hash = hashlib.md5(query.encode('utf-8')).hexdigest()
+    tmp_dir = tempfile.gettempdir()
+    out_mjpeg = os.path.join(tmp_dir, f"video_{query_hash}.mjpeg")
+    out_wav = os.path.join(tmp_dir, f"audio_{query_hash}.wav")
+    
+    # Check if cached
+    if os.path.exists(out_mjpeg) and os.path.exists(out_wav):
+        print(f"[VIDEO-CONV] Using cached video/audio for: '{query}'")
+        return query_hash, out_mjpeg, out_wav
+        
+    print(f"[VIDEO-CONV] Starting conversion for: '{query}'")
+    import yt_dlp
+    ydl_opts = {
+        'format': 'best[ext=mp4]/best',
+        'noplaylist': True,
+        'quiet': True,
+        'default_search': 'ytsearch',
+        'extract_flat': False,
+        'nocheckcertificate': True,
+        'source_address': '0.0.0.0',
+    }
+    
+    with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+        info = ydl.extract_info(query, download=False)
+        if 'entries' in info:
+            entry = info['entries'][0]
+        else:
+            entry = info
+        
+        video_url = entry.get('url')
+        if not video_url:
+            raise Exception("No video stream URL found")
+        
+        temp_mjpeg = os.path.join(tmp_dir, f"temp_{query_hash}.mjpeg")
+        
+        # Audio: Convert first 30 seconds to 22050Hz Mono 16-bit WAV
+        cmd_audio = [
+            "ffmpeg", "-y", "-i", video_url,
+            "-ss", "00:00:00", "-t", "30",
+            "-vn", "-ac", "1", "-ar", "22050",
+            "-acodec", "pcm_s16le", out_wav
+        ]
+        
+        # Video: Convert first 30 seconds to 320x240 MJPEG at 25 FPS
+        cmd_video = [
+            "ffmpeg", "-y", "-i", video_url,
+            "-ss", "00:00:00", "-t", "30",
+            "-vf", "scale=320:240",
+            "-c:v", "mjpeg", "-q:v", "9",
+            "-r", "25", "-an", temp_mjpeg
+        ]
+        
+        print("[VIDEO-CONV] Running FFmpeg audio extraction...")
+        subprocess.run(cmd_audio, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        
+        print("[VIDEO-CONV] Running FFmpeg video scaling/conversion...")
+        subprocess.run(cmd_video, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        
+        # Prepend FPS header (0x19 = 25 FPS)
+        with open(temp_mjpeg, 'rb') as f_in:
+            video_data = f_in.read()
+        
+        with open(out_mjpeg, 'wb') as f_out:
+            f_out.write(struct.pack('B', 25))
+            f_out.write(video_data)
+        
+        if os.path.exists(temp_mjpeg):
+            os.remove(temp_mjpeg)
+            
+        print(f"[VIDEO-CONV] Conversion complete for: '{query}'")
+        return query_hash, out_mjpeg, out_wav
 
 def ask_nvidia(user_text, lang="en"):
     if not NVIDIA_API_KEY:
@@ -544,6 +621,28 @@ def ask_huggingface(user_text, lang="en"):
 def home():
     return "ESP32 Voice AI (Cloud) — POST /ask, GET/POST /speak", 200
 
+@app.route("/download_video")
+def download_video():
+    q_hash = request.args.get("q", "").strip()
+    if not q_hash:
+        return "Missing q parameter", 400
+    tmp_dir = tempfile.gettempdir()
+    file_path = os.path.join(tmp_dir, f"video_{q_hash}.mjpeg")
+    if os.path.exists(file_path):
+        return send_file(file_path, mimetype="video/x-motion-jpeg")
+    return "File not found", 404
+
+@app.route("/download_audio")
+def download_audio():
+    q_hash = request.args.get("q", "").strip()
+    if not q_hash:
+        return "Missing q parameter", 400
+    tmp_dir = tempfile.gettempdir()
+    file_path = os.path.join(tmp_dir, f"audio_{q_hash}.wav")
+    if os.path.exists(file_path):
+        return send_file(file_path, mimetype="audio/wav")
+    return "File not found", 404
+
 @app.route("/ask", methods=["POST"])
 def ask():
     try:
@@ -603,29 +702,69 @@ def ask():
         elif "switch to english" in user_lower or "speak in english" in user_lower:
             session["lang"] = "en"
 
-        # Check if user wants to play a song from the internet
+        # Check if user wants to play a song or video from the internet
         audio_url = ""
+        video_url = ""
         local_keywords = ["adventure", "moral", "model", "story", "alarm", "beep"]
-        if "play" in user_lower and not any(kw in user_lower for kw in local_keywords):
-            # Clean "play" prefix and trailing punctuation (e.g. "Can you play me a believer song?" -> "believer song")
-            search_query = re.sub(r'(?i).*?\bplay\s+(?:me\s+)?(?:a\s+)?', '', user_text).strip()
+        is_play_request = "play" in user_lower and not any(kw in user_lower for kw in local_keywords)
+        
+        if is_play_request:
+            is_video_request = "video" in user_lower or "movie" in user_lower
+            force_youtube = "youtube" in user_lower
+            
+            # Clean search query (remove play, video, movie, youtube, and trailing punctuation)
+            search_query = user_text
+            search_query = re.sub(r'(?i)\b(?:video|movie|on\s+youtube|youtube)\b', '', search_query)
+            search_query = re.sub(r'(?i).*?\bplay\s+(?:me\s+)?(?:a\s+)?', '', search_query).strip()
             search_query = re.sub(r'[?.!]+$', '', search_query).strip()
+            
             # If active language is e.g. Tamil, append it to search to find the correct version
             if session["lang"] != "en":
                 search_query += " " + LANG_NAMES.get(session["lang"], "")
             
-            print(f"[SONG] Searching YouTube for: '{search_query}'")
-            stream_url, song_title = get_youtube_audio_url(search_query)
-            if stream_url:
-                audio_url = stream_url
-                ai_reply = f"Playing {song_title} from the internet."
-                t_total = time.time() - t_start
-                print(f"[TOTAL-SONG] Resolved song stream in {t_total:.1f}s")
-                return jsonify({
-                    "user_text": user_text,
-                    "ai_reply":  ai_reply,
-                    "audio_url": audio_url
-                }), 200
+            if is_video_request:
+                print(f"[VIDEO] Request for YouTube video: '{search_query}'")
+                try:
+                    # Run on-the-fly video conversion
+                    q_hash, _, _ = convert_youtube_video_on_the_fly(search_query)
+                    
+                    # Construct download endpoints (relative to request host/scheme)
+                    base_host = request.host_url.rstrip('/')
+                    video_url = f"{base_host}/download_video?q={q_hash}"
+                    audio_url = f"{base_host}/download_audio?q={q_hash}"
+                    
+                    ai_reply = f"Downloading video for {search_query}."
+                    t_total = time.time() - t_start
+                    print(f"[TOTAL-VIDEO] Converted and resolved video download URLs in {t_total:.1f}s")
+                    return jsonify({
+                        "user_text": user_text,
+                        "ai_reply":  ai_reply,
+                        "audio_url": audio_url,
+                        "video_url": video_url
+                    }), 200
+                except Exception as e:
+                    print(f"[VIDEO ERROR] On-the-fly conversion failed: {e}")
+                    ai_reply = f"Failed to download video: {e}"
+                    return jsonify({
+                        "user_text": user_text,
+                        "ai_reply":  ai_reply,
+                        "audio_url": "",
+                        "video_url": ""
+                    }), 200
+            else:
+                print(f"[SONG] Searching YouTube fallback: '{search_query}' (Force: {force_youtube})")
+                stream_url, song_title = get_youtube_audio_url(search_query, force_youtube=force_youtube)
+                if stream_url:
+                    audio_url = stream_url
+                    ai_reply = f"Playing {song_title} from the internet."
+                    t_total = time.time() - t_start
+                    print(f"[TOTAL-SONG] Resolved song stream in {t_total:.1f}s")
+                    return jsonify({
+                        "user_text": user_text,
+                        "ai_reply":  ai_reply,
+                        "audio_url": audio_url,
+                        "video_url": ""
+                    }), 200
 
         # Ask NVIDIA API, then OpenRouter, then Hugging Face Serverless
         t2 = time.time()
@@ -669,7 +808,8 @@ def ask():
         return jsonify({
             "user_text": user_text,
             "ai_reply":  ai_reply,
-            "audio_url": ""
+            "audio_url": "",
+            "video_url": ""
         }), 200
 
     except Exception as e:

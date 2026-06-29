@@ -370,16 +370,16 @@ def install_and_generate():
 
     add_heading("A. Endpoints Specification", level=2, color=TEAL, size_pt=14)
     
-    doc.add_paragraph().add_run("1. POST /ask (Speech-to-Text & Reasoning)").bold = True
+    doc.add_paragraph().add_run("1. POST /ask (Speech-to-Text, Reasoning & Media Routing)").bold = True
     doc.add_paragraph(
         "• Request Body: Raw WAV binary payload (16kHz, mono, 16-bit PCM).\n"
         "• Process:\n"
         "  a) Reads WAV data and parses it as a numpy array using soundfile.\n"
         "  b) Transcribes text using Whisper (whisper_model.transcribe).\n"
-        "  c) System injects live time: time.strftime('%A, %B %d, %Y %I:%M %p').\n"
-        "  d) Submits transcription to OpenRouter and fetches chat completion.\n"
+        "  c) Detects if it's a song request or video request. For video requests (containing 'video'/'movie'), it downloads and converts the first 30 seconds of the YouTube video to MJPEG + WAV on-the-fly.\n"
+        "  d) Otherwise, reasons using NVIDIA NIM / OpenRouter / Hugging Face.\n"
         "• Response Body: JSON object:\n"
-        "  { \"user_text\": \"[Transcribed Question]\", \"ai_reply\": \"[LLM Answer Text]\" }"
+        "  { \"user_text\": \"[Question]\", \"ai_reply\": \"[LLM Answer]\", \"audio_url\": \"[Audio Stream/Download Link]\", \"video_url\": \"[Video Download Link]\" }"
     )
 
     doc.add_paragraph().add_run("2. POST /speak (Text-to-Speech Generation)").bold = True
@@ -393,6 +393,18 @@ def install_and_generate():
         "     -filter:a \"volume=3.0\" (3x Digital Volume Gain Boost)\n"
         "  c) WAV file is streamed back to the client as raw binary.\n"
         "• Response Body: Raw WAV audio stream."
+    )
+
+    doc.add_paragraph().add_run("3. GET /download_video (On-the-Fly MJPEG Serving)").bold = True
+    doc.add_paragraph(
+        "• Request Query: ?q=<hash> (Unique query hash)\n"
+        "• Response Body: Custom MJPEG video file stream (320x240, 25 FPS, max 30 seconds) prepended with 1-byte FPS header."
+    )
+
+    doc.add_paragraph().add_run("4. GET /download_audio (On-the-Fly Audio Serving)").bold = True
+    doc.add_paragraph(
+        "• Request Query: ?q=<hash> (Unique query hash)\n"
+        "• Response Body: WAV audio file stream (22050Hz, mono, 16-bit PCM, max 30 seconds)."
     )
 
     add_heading("B. Running & Deploying the Server", level=2, color=TEAL, size_pt=14)
@@ -586,8 +598,10 @@ Ensure the card is formatted as FAT32:
 * **Fallback Chain**: NVIDIA NIM (Llama-3.3/Nemotron) -> OpenRouter (Gemma-4/Llama-3.3/Qwen) -> Hugging Face Serverless (Qwen-2.5/Llama-3.2).
 
 ## 6. Backend Server Architecture & Endpoints
-* **POST /ask**: Transcribes incoming mono WAV using Whisper base.en, sends it to OpenRouter, returns JSON `{user_text, ai_reply}`.
+* **POST /ask**: Transcribes incoming mono WAV using Whisper, detects video/song requests, reasons using Nvidia NIM/OpenRouter, and returns JSON `{user_text, ai_reply, audio_url, video_url}`. If video is requested, initiates on-the-fly conversion.
 * **POST /speak**: Synthesizes text via Edge-TTS (GuyNeural, +40% rate), converts to 16kHz Mono WAV via FFmpeg with 3x volume boost, returns raw WAV stream.
+* **GET /download_video**: Serves custom converted 320x240 MJPEG video frames (25 FPS, prepended with 1-byte FPS header, max 30 seconds).
+* **GET /download_audio**: Serves custom extracted 22050Hz mono WAV audio track (max 30 seconds).
 
 ## 7. Video Converter Pipeline
 * **Audio**: `ffmpeg -y -i input -vn -ac 1 -ar 22050 -acodec pcm_s16le output.wav`

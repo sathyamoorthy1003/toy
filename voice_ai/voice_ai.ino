@@ -100,6 +100,7 @@ struct AskResult {
   String userText;
   String aiReply;
   String audioUrl;
+  String videoUrl;
 };
 
 // ─── MJPEG Video Player State ─────────────────────────────────────────
@@ -415,9 +416,15 @@ AskResult sendAndAsk() {
   } else {
     res.audioUrl = "";
   }
+  if (doc.containsKey("video_url")) {
+    res.videoUrl = doc["video_url"].as<String>();
+  } else {
+    res.videoUrl = "";
+  }
   res.userText.trim();
   res.aiReply.trim();
   res.audioUrl.trim();
+  res.videoUrl.trim();
 
   if (res.aiReply.length() == 0) res.aiReply = "No reply from AI";
   return res;
@@ -821,6 +828,45 @@ void setup() {
   Serial.println("[READY] Press button to record.");
 }
 
+bool downloadFile(String url, String path) {
+  Serial.print("[DOWNLOAD] Downloading: ");
+  Serial.print(url);
+  Serial.print(" -> ");
+  Serial.println(path);
+
+  if (WiFi.status() != WL_CONNECTED) {
+    Serial.println("[DOWNLOAD] WiFi not connected!");
+    return false;
+  }
+
+  WiFiClientSecure client;
+  client.setInsecure();
+  HTTPClient http;
+  http.begin(client, url);
+  http.setTimeout(120000); // 2 minutes timeout for slow downloads
+  
+  int code = http.GET();
+  if (code != 200) {
+    Serial.printf("[DOWNLOAD] Failed, HTTP code: %d\n", code);
+    http.end();
+    return false;
+  }
+
+  File file = SD.open(path, FILE_WRITE);
+  if (!file) {
+    Serial.println("[DOWNLOAD] Failed to open file for writing: " + path);
+    http.end();
+    return false;
+  }
+
+  int written = http.writeToStream(&file);
+  file.close();
+  http.end();
+
+  Serial.printf("[DOWNLOAD] Wrote %d bytes to %s\n", written, path.c_str());
+  return (written > 0);
+}
+
 // ======================================================================
 //  Process STT query results (AI vs SD Card playback)
 // ======================================================================
@@ -833,7 +879,26 @@ void handleAIResponse(AskResult ar) {
   String userLower = ar.userText;
   userLower.toLowerCase();
 
-  if (ar.audioUrl.length() > 0) {
+  if (ar.videoUrl.length() > 0 && ar.audioUrl.length() > 0) {
+    Serial.println("[VIDEO] Internet video stream URLs detected!");
+    showScreen("DOWNLOADING...", "Downloading video &", "audio from YouTube...");
+    
+    if (!SD.exists("/youtube")) {
+      SD.mkdir("/youtube");
+    }
+    
+    bool video_ok = downloadFile(ar.videoUrl, "/youtube/video.mjpeg");
+    bool audio_ok = downloadFile(ar.audioUrl, "/youtube/video.wav");
+    
+    if (video_ok && audio_ok) {
+      Serial.println("[VIDEO] Download successful. Playing local `/youtube`...");
+      playVideoFromFolder("/youtube");
+    } else {
+      Serial.println("[VIDEO ERROR] Download failed.");
+      showScreen("ERROR", "Download failed!", "Check WiFi/SD Card");
+      delay(2000);
+    }
+  } else if (ar.audioUrl.length() > 0) {
     Serial.println("[SONG] Streaming from: " + ar.audioUrl);
     showScreen("PLAYING...", "Streaming song:", ar.aiReply);
     audio.connecttohost(ar.audioUrl.c_str());
