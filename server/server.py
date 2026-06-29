@@ -259,8 +259,7 @@ def get_youtube_audio_url(query, force_youtube=False):
                 if best_url:
                     return best_url, entry.get('title', 'Song')
         except Exception as e:
-            print(f"[YT-DL] YouTube direct search failed: {e}")
-        return None, None
+            print(f"[YT-DL] YouTube direct search failed: {e}. Falling back to SoundCloud/Archive...")
 
     # Normal selective chain: SoundCloud -> Archive.org -> DuckDuckGo (skipping YouTube to avoid timeouts)
     try:
@@ -712,11 +711,13 @@ def ask():
             is_video_request = "video" in user_lower or "movie" in user_lower
             force_youtube = "youtube" in user_lower
             
-            # Clean search query (remove play, video, movie, youtube, and trailing punctuation)
+            # Clean search query (remove play, video, movie, youtube, prepositions, and trailing punctuation)
             search_query = user_text
-            search_query = re.sub(r'(?i)\b(?:video|movie|on\s+youtube|youtube)\b', '', search_query)
+            search_query = re.sub(r'(?i)\b(?:from\s+youtube|on\s+youtube|youtube|video|movie)\b', '', search_query)
             search_query = re.sub(r'(?i).*?\bplay\s+(?:me\s+)?(?:a\s+)?', '', search_query).strip()
-            search_query = re.sub(r'[?.!]+$', '', search_query).strip()
+            search_query = re.sub(r'[?.!,\s]+$', '', search_query).strip()
+            search_query = re.sub(r'(?i)\b(?:on|from|to|for|at|with|in)\b\s*$', '', search_query).strip()
+            search_query = re.sub(r'[?.!,\s]+$', '', search_query).strip()
             
             # If active language is e.g. Tamil, append it to search to find the correct version
             if session["lang"] != "en":
